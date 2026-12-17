@@ -2,6 +2,7 @@
 
 from collections import Counter
 import secrets
+import math
 from random import SystemRandom
 from fractions import Fraction
 
@@ -10,10 +11,29 @@ PLAYERS = list("01234")
 ALL = PLAYERS + ["5"]
 GHOST = "ghost"
 NUMERIC = ("greed", "average", "closest", "exact", "x")
-PREPLAY = ("greed", "average", "closest", "exact", "choice", "multi", "speaker")
+PREPLAY = (
+    "measure",
+    "greed",
+    "average",
+    "closest",
+    "exact",
+    "choice",
+    "multi",
+    "speaker",
+)
 KINDS = PREPLAY + ("slide", "manual", "pair", "x", "leader", "rank", "ghost")
+CHALLENGES = ("measure", "choice", "multi", "exact", "speaker", "manual")
+DEFAULT_BUDGET = 20
+DEFAULT_BET_MAX = 5
 DEFAULTS = dict(
+    greedMax=5,
+    greedMultiplier=1,
+    comeback=False,
+    before="normal",
+    decisionTime=15,
+    bonus=3,
     prompt="",
+    unit="",
     showBoard=True,
     choices=["Yes", "No"],
     correct=0,
@@ -53,6 +73,8 @@ FAMILY = ["Lander", "Tibe", "Siem", "Moeders", "Vaders", "Tuur"]
 def starter():
     return dict(
         names=FAMILY.copy(),
+        betBudget=DEFAULT_BUDGET,
+        betMax=DEFAULT_BET_MAX,
         reserve=30,
         questions=[
             question(
@@ -88,6 +110,7 @@ def starter():
 
 def options(q, names):
     return {
+        "predict": list(range(6)),
         "choice": q["choices"],
         "multi": q["choices"],
         "speaker": names,
@@ -95,11 +118,19 @@ def options(q, names):
         "rank": list(range(1, 6)),
         "ghost": list(range(1, 7)),
         "pair": ["Share", "Steal"],
-        "greed": list(range(1, 6)),
+        "greed": range(1, q.get("greedMax", 5) + 1),
     }.get(q["kind"])
 
 
+def in_range(q, guess):
+    # Compare decimal values exactly so guesses on either boundary count.
+    target = Fraction(str(q["correct"]))
+    return abs(Fraction(str(guess)) - target) * 100 <= target * q["tolerance"]
+
+
 def valid(q, a, names):
+    if q["kind"] == "measure":
+        return type(a) in (int, float) and 0 <= a <= 1e100 and math.isfinite(a)
     if q["kind"] == "manual":
         return isinstance(a, str) and 0 < len(a.strip()) <= 500
     if q["kind"] == "multi":
@@ -128,7 +159,40 @@ def validate(d):
         "Enter six distinct names",
     )
     check(type(d["reserve"]) is int and 0 <= d["reserve"] <= 3600, "Invalid reserve")
+    budget = d.get("betBudget", DEFAULT_BUDGET)
+    check(
+        type(budget) is int and 1 <= budget <= 1000000,
+        "Set a positive whole-number Hubris budget",
+    )
+    cap = d.get("betMax", DEFAULT_BET_MAX)
+    check(
+        type(cap) is int and 1 <= cap <= 1000000,
+        "Set a positive whole-number maximum bet per question",
+    )
     for q in d["questions"]:
+        check(type(q.get("comeback", False)) is bool, "Invalid Comeback setting")
+        mode = q.get("before", "normal")
+        if mode != "normal":
+            check(
+                mode in ("predict", "bet") and q["kind"] in CHALLENGES,
+                "Invalid question mode",
+            )
+            check(
+                type(q.get("decisionTime")) is int and 1 <= q["decisionTime"] <= 3600,
+                "Check decision time",
+            )
+            if mode == "predict":
+                check(
+                    type(q.get("bonus")) is int and 0 <= q["bonus"] <= 1000000,
+                    "Check prediction bonus",
+                )
+            else:
+                check(
+                    not q["preplay"],
+                    "Hubris questions cannot count for host comparison",
+                )
+            if q["kind"] == "manual":
+                check(q["points"] > 0, "Manual grading needs a positive maximum")
         check(
             q["kind"] in KINDS and q["prompt"].strip(),
             "Choose a type and enter a prompt",
@@ -160,6 +224,25 @@ def validate(d):
         check(
             q["points"] >= 0 and q["low"] <= q["high"], "Check points and number limits"
         )
+        if q["kind"] == "measure":
+            check(
+                valid(q, q["correct"], names) and q["correct"] > 0,
+                "Enter a positive target measurement",
+            )
+            check(
+                isinstance(q["unit"], str) and len(q["unit"]) <= 24, "Use a short unit"
+            )
+        if q["kind"] == "greed":
+            maximum = q.get("greedMax", 5)
+            multiplier = q.get("greedMultiplier", 1)
+            check(
+                type(maximum) is int and 2 <= maximum <= 1000000,
+                "Check the highest Greed number",
+            )
+            check(
+                type(multiplier) is int and 1 <= multiplier <= 1000000,
+                "Check the Greed multiplier",
+            )
         if q["kind"] == "x":
             check(q["low"] >= 1, "X must be positive")
         if q["kind"] in ("choice", "multi"):
@@ -221,7 +304,10 @@ def ordinary(q, answers, snapshot):
         }
     if k == "greed":
         bad = blocked(answers)
-        return {p: 0 if a == bad else a for p, a in entries.items()}
+        return {
+            p: 0 if a == bad else a * q.get("greedMultiplier", 1)
+            for p, a in entries.items()
+        }
     if k in ("average", "closest"):
         if not answers:
             return {}
@@ -236,6 +322,8 @@ def ordinary(q, answers, snapshot):
         return result
 
     def right(p, a):
+        if k == "measure":
+            return in_range(q, a)
         if k == "leader":
             return snapshot["rank"][str(a)] == 1
         if k == "rank":
@@ -255,7 +343,7 @@ def partner(p, step):
 def session(deck, practice):
     names = deck["names"]
     return dict(
-        deck=deck,
+        deck={"betMax": DEFAULT_BET_MAX, **deck},
         practice=practice,
         tokens={},
         i=-1,
@@ -280,6 +368,40 @@ def current(s):
     return s["deck"]["questions"][s["i"]]
 
 
+def deciding(s):
+    return s["step"] == 0 and current(s).get("before", "normal") != "normal"
+
+
+def bet_limit(s, p):
+    # Sessions saved before the cap was introduced retain their original rules.
+    remaining = s["budget"].get(p, 0)
+    return min(remaining, s["deck"].get("betMax", remaining))
+
+
+def active_question(s, p=None):
+    """Keep the real prompt, photograph and options private until the second turn."""
+    q = current(s)
+    if not deciding(s):
+        return q
+    mode = q["before"]
+    prompt = (
+        "How many of the five players will get it right, including you?"
+        if mode == "predict"
+        else "How much will you bet on getting it right?"
+    )
+    return question(
+        mode,
+        prompt,
+        low=0,
+        high=bet_limit(s, p) if mode == "bet" else 5,
+        seconds=q["decisionTime"],
+        points=q["bonus"] if mode == "predict" else 0,
+        overtime=q["overtime"],
+        comeback=q.get("comeback", False),
+        live=False,
+    )
+
+
 def start(s, now):
     check(s["phase"] in ("lobby", "review", "between"), "Wait for the round to finish")
     if s["phase"] != "between":
@@ -287,8 +409,14 @@ def start(s, now):
         check(i < len(s["deck"]["questions"]), "No more questions")
         q = s["deck"]["questions"][i]
         ranking = q["kind"] in ("rank", "leader", "ghost")
-        if ranking or (q["kind"] == "slide" and q["showBoard"]):
+        starts_comeback = q.get("comeback", False) and q["kind"] != "slide"
+        if ranking or starts_comeback or (q["kind"] == "slide" and q["showBoard"]):
             check(not s["pending"], "Mark pending answers first")
+        if starts_comeback:
+            lowest = min(s["scores"].values())
+            s["comebackSeats"] = [p for p in PLAYERS if s["scores"][p] == lowest]
+        else:
+            s["comebackSeats"] = []
         if ranking:
             scores = s["scores"]
             comparison = s["comparison"]
@@ -298,7 +426,12 @@ def start(s, now):
             )
         else:
             s["snapshot"] = None
-        s.update(i=i, step=0, previous={}, draws=[], secret=None)
+        s.update(i=i, step=0, previous={}, draws=[], secret=None, decisions={})
+        if q.get("before") == "bet":
+            s.setdefault(
+                "budget",
+                dict.fromkeys(PLAYERS, s["deck"].get("betBudget", DEFAULT_BUDGET)),
+            )
     else:
         s["step"] += 1
     q, step = current(s), s["step"]
@@ -312,7 +445,7 @@ def start(s, now):
             turn=s["turn"] + 1,
         )
         return
-    active, seconds = PLAYERS, q["seconds"]
+    active, seconds = PLAYERS, active_question(s)["seconds"]
     if q["kind"] == "pair":
         active = ALL
     if q["kind"] == "x":
@@ -332,9 +465,38 @@ def start(s, now):
     )
 
 
+def score_challenge(q, record, correct):
+    # Keep correctness separate from awards. An incorrect guess can still earn a prediction bonus.
+    record["correctSeats"] = sorted(correct)
+    decisions = record["decisions"]
+    awards = record["awards"]
+    if q["before"] == "predict":
+        for p, guess in decisions.items():
+            if guess == len(correct):
+                awards[p] = awards.get(p, 0) + q["bonus"]
+    else:
+        for p, stake in decisions.items():
+            awards[p] = (stake or 0) * (1 if p in correct else -1)
+
+
+def score_delta(record, seat):
+    # Keep raw awards for partial grades and outcome checks.
+    value = record["awards"].get(seat, 0)
+    if value > 0 and seat in record.get("comebackSeats", ()):
+        return 2 * value
+    return value
+
+
 def settle(s):
     q, step, a = current(s), s["step"], s["answers"]
     k = q["kind"]
+    if deciding(s):
+        s["decisions"] = a.copy()
+        if q["before"] == "bet":
+            for p, stake in a.items():
+                s["budget"][p] -= stake or 0
+        s["phase"] = "between"
+        return
     result = {}
     more = False
     if k == "pair":
@@ -380,9 +542,19 @@ def settle(s):
         if q["preplay"] and q["prior"] is not None:
             for p in s["comparison"]:
                 s["comparison"][p] += result.get(p, 0)
-    for p in PLAYERS:
-        s["scores"][p] += result.get(p, 0)
     record = dict(i=s["i"], step=s["step"], awards=result)
+    if s.get("comebackSeats"):
+        record["comebackSeats"] = s["comebackSeats"].copy()
+    if q.get("before") in ("predict", "bet"):
+        record["decisions"] = s["decisions"]
+        if k != "manual" or not rows:
+            if k == "multi":
+                correct = {p for p, v in a.items() if v and set(v) == set(q["correct"])}
+            else:
+                correct = set(result).intersection(PLAYERS)
+            score_challenge(q, record, correct)
+    for p in PLAYERS:
+        s["scores"][p] += score_delta(record, p)
     if k == "ghost":
         record["hostRank"] = s["snapshot"]["ghost"]
     s["history"].append(record)
@@ -401,8 +573,13 @@ def mark(s, i, grades):
     )
     record = next(r for r in s["history"] if r["i"] == i)
     for row, g in zip(rows, grades):
-        s["scores"][row["p"]] += g
         record["awards"][row["p"]] = g
+    q = s["deck"]["questions"][i]
+    if "decisions" in record:
+        correct = {p for p, v in record["awards"].items() if v == q["points"]}
+        score_challenge(q, record, correct)
+    for p in record["awards"]:
+        s["scores"][p] += score_delta(record, p)
     s["pending"].pop(0)
 
 
@@ -415,7 +592,10 @@ def submit(s, p, value, now, lock=True):
         s["phase"] == "open" and p in s["active"] and p not in s["answers"],
         "Answer closed",
     )
-    check(value is None or valid(current(s), value, s["names"]), "Invalid answer")
+    check(
+        value is None or valid(active_question(s, p), value, s["names"]),
+        "Invalid answer",
+    )
     s["drafts"][p] = value
     if lock:
         s["answers"][p] = value
@@ -443,12 +623,16 @@ def expire(s, now):
 
 def simulate(s, now):
     check(s["practice"] and s["phase"] == "open")
-    q = current(s)
+    q = active_question(s)
     opts = options(q, s["names"])
     for p in s["active"]:
         if p in s["answers"]:
             continue
-        if q["kind"] == "manual":
+        if q["kind"] == "bet":
+            value = rng.randint(0, bet_limit(s, p))
+        elif q["kind"] == "measure":
+            value = min(1e100, float(f'{q["correct"]*rng.uniform(.8,1.2):.5g}'))
+        elif q["kind"] == "manual":
             value = "Sample guess " + secrets.token_hex(2)
         elif q["kind"] == "multi":
             value = sorted(rng.sample(range(len(opts)), rng.randint(1, len(opts))))
@@ -475,8 +659,21 @@ def public_question(q):
         "average": ["low", "high", "offset"],
         "closest": ["low", "high"],
         "exact": ["low", "high"],
+        "measure": ["unit", "tolerance"],
+        "bet": ["low", "high"],
     }.get(q["kind"], [])
-    return {f: q[f] for f in fields}
+    data = {f: q[f] for f in fields}
+    if q["kind"] == "greed":
+        data.update(
+            greedMax=q.get("greedMax", 5), greedMultiplier=q.get("greedMultiplier", 1)
+        )
+    if q.get("comeback"):
+        data["comeback"] = True
+    if q.get("before") in ("predict", "bet"):
+        data.update(
+            before=q["before"], decisionTime=q["decisionTime"], bonus=q.get("bonus", 0)
+        )
+    return data
 
 
 def upcoming(s):
@@ -486,6 +683,8 @@ def upcoming(s):
         return None
     if s["i"] >= 0:
         k = current(s)["kind"]
+        if deciding(s):
+            i, step = s["i"], 1
         if k == "pair" and s["step"] == 0:
             i, step = s["i"], 1
         if k == "x" and s["step"] < 8:
@@ -539,7 +738,7 @@ def view(s, p, now):
             v["ghostRanks"] = [r["hostRank"] for r in s["history"] if "hostRank" in r]
     if s["i"] < 0:
         return v
-    q = current(s)
+    q = active_question(s, p)
     k = q["kind"]
     a = {key: n for key, n in s["answers"].items() if n is not None}
     v.update(
@@ -556,9 +755,32 @@ def view(s, p, now):
             v["groupWon"] = v["challenger"] not in s["history"][-1]["awards"]
     if k == "slide" and q["showBoard"]:
         v["scores"] = s["scores"]
+    if k == "bet" and p in PLAYERS:
+        v["remaining"] = s["budget"][p]
+        v["betsLeft"] = sum(
+            f.get("before") == "bet" for f in s["deck"]["questions"][s["i"] + 1 :]
+        )
+    if (
+        q.get("before") == "predict"
+        and s["phase"] == "review"
+        and "correctSeats" in s["history"][-1]
+    ):
+        v["actual"] = len(s["history"][-1]["correctSeats"])
     if p is None:
         return v
     v.update(bank=s["reserve"][p], value=s["drafts"].get(p))
+    if deciding(s):
+        return v
+    challenge = q.get("before") in ("predict", "bet") and p in PLAYERS
+    settled = challenge and s["phase"] != "open" and "correctSeats" in s["history"][-1]
+    if challenge:
+        decision = s["decisions"][p]
+        if q["before"] == "bet":
+            v["stake"] = decision or 0
+            if settled:
+                v["delta"] = score_delta(s["history"][-1], p)
+        elif settled:
+            v["predicted"] = decision
     if k == "x" and s["step"] % 2 and p == v["challenger"] and s["secret"] is not None:
         v.update(locked=True, value=s["secret"])
     if k == "pair":
@@ -570,7 +792,22 @@ def view(s, p, now):
         v["delayed"] = []
         for record in s["history"]:
             question = s["deck"]["questions"][record["i"]]
-            if question["kind"] in ("leader", "rank", "ghost") or (
+            if "decisions" in record:
+                hit = p in record["correctSeats"]
+                item = dict(
+                    number=record["i"] + 1, outcome="correct" if hit else "wrong"
+                )
+                if question["before"] == "predict":
+                    item.update(
+                        predicted=record["decisions"][p],
+                        actual=len(record["correctSeats"]),
+                    )
+                else:
+                    item.update(
+                        stake=record["decisions"][p] or 0, delta=score_delta(record, p)
+                    )
+                v["delayed"].append(item)
+            elif question["kind"] in ("leader", "rank", "ghost") or (
                 question["kind"] == "manual" and p in record["awards"]
             ):
                 v["delayed"].append(
@@ -594,6 +831,10 @@ def view(s, p, now):
     if s["phase"] != "open" and (v["locked"] or (k == "x" and p in PLAYERS)):
         if k != "x" and v["value"] is None:
             v["outcome"] = "timeout"
+        elif settled:
+            v["outcome"] = (
+                "correct" if p in s["history"][-1]["correctSeats"] else "wrong"
+            )
         else:
             v["outcome"] = outcome(q, s["history"][-1]["awards"], p)
     elif v["locked"] and q["live"] and k in ("choice", "speaker", "exact"):
@@ -607,6 +848,11 @@ def view(s, p, now):
             v["place"] = s["snapshot"]["rank"][p]
         elif k == "ghost":
             v["place"] = s["snapshot"]["ghost"]
+    if k == "measure" and v["locked"] and (q["live"] or s["phase"] != "open"):
+        v["right"] = q["correct"]
+        if v["value"] is not None:
+            v["outcome"] = "correct" if in_range(q, v["value"]) else "wrong"
+        return v
     if not v["locked"] or not q["live"]:
         return v
     if k == "greed":

@@ -5,8 +5,10 @@ const key=new URLSearchParams(location.hash.slice(1)).get('host');
 const host=!!key&&!tv, seatKey='holly-'+room;
 let token=(tv||host)?null:localStorage.getItem(seatKey), state, book, deck, notice, clockOffset=0;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const kinds={choice:'Multiple choice',multi:'Select multiple answers',slide:'Round announcement',speaker:'Who said it?',exact:'Exact number',closest:'Closest guess',manual:'Written · manual grading',greed:'Greed',average:'Under the average',pair:'Steal or Share',x:'Guess the X',leader:'Guess the leader',rank:'Guess your rank',ghost:'Guess the host’s rank'};
-const pre=['choice','multi','speaker','exact','closest','average','greed'];
+const kinds={choice:'Multiple choice',multi:'Select multiple answers',slide:'Round announcement',speaker:'Who said it?',exact:'Exact number',closest:'Closest guess',measure:'Measurement · within a percentage',manual:'Written · manual grading',greed:'Greed',average:'Under the average',pair:'Steal or Share',x:'Guess the X',leader:'Guess the leader',rank:'Guess your rank',ghost:'Guess the host’s rank'};
+const modes={normal:'Standard',predict:'Predict how many get it right',bet:'Hubris · Bet on your answer'};
+const decisions={predict:'Prediction',bet:'Hubris'};
+const pre=['measure','choice','multi','speaker','exact','closest','average','greed'];
 const btn=(a,t,c='alt',dis=false)=>`<button type="button" class="${c}" data-action="${a}" ${dis?'disabled':''}>${t}</button>`;
 const photo=q=>q.image?`<a href="${esc(q.image)}" target="_blank"><img class="photo" src="${esc(q.image)}" alt="Question attachment"></a>`:'';
 const forest=`<svg viewBox="0 0 310 204" aria-hidden="true"><circle cx="192" cy="96" r="68" fill="#ffcf74"/><path d="M0 204Q116 92 310 168V204" fill="#9dc6af"/>${[56,109,245,283].map((x,i)=>`<path transform="translate(${x} 187) scale(${[.65,1,1.3,.74][i]})" d="M0 -123L-28 -65H-17L-40 -26H-26L-47 4H47L26 -26H40L17 -65H28Z" fill="#0a362e"/>`).join('')}<path fill="ivory" d="M0 204Q57 157 152 183T310 165V204"/><text x="24" y="46" font-size="29" fill="white">✧　·　　　✴</text></svg>`;
@@ -41,7 +43,7 @@ function home(){
  <p>${deck.questions.length} questions · ${deck.reserve}s personal reserve</p>
  <div class="row">${btn('create','Start live quiz','')}${btn('practice','Practice','ghost')}</div></section>
  <div class="grid"><section class="card"><div class="row"><h2>Questions</h2><div class="end">${btn('add','+ Add question','red')}</div></div>
- ${deck.questions.map((q,i)=>`<div class="row item"><div class="number">${i+1}</div><div class="flex"><small class="badge">${kinds[q.kind]} · ${q.kind==="slide"?"Untimed":q.seconds+"s"}</small><p>${esc(q.prompt)}</p></div>
+ ${deck.questions.map((q,i)=>`<div class="row item"><div class="number">${i+1}</div><div class="flex"><small class="badge">${q.comeback?'Comeback ×2 · ':''}${decisions[q.before]?decisions[q.before]+' · ':''}${kinds[q.kind]} · ${q.kind==="slide"?"Untimed":q.seconds+"s"}</small><p>${esc(q.prompt)}</p></div>
  <div class="actions">${btn('up:'+i,'↑','alt',!i)}${btn('down:'+i,'↓','alt',i===deck.questions.length-1)}${btn('edit:'+i,'Edit')}${btn('preview:'+i,'Preview','ghost')}</div></div>`).join('')}</section>
  <aside><section class="card"><h2>Play in advance</h2><p class="muted">Your locked guesses count only for the host comparison.</p>
  ${deck.questions.map((q,i)=>q.preplay?`<div class="row item"><b class="flex">${i+1}. ${kinds[q.kind]}</b>${btn('prior:'+i,q.prior===null?'Answer':'✓ Locked','alt',q.prior!==null)}</div>`:'').join('')}
@@ -58,6 +60,12 @@ function setup(){
  modal(`<h2>Seats around the table</h2><p>Enter clockwise order, with you last. The first two players pair up first.</p>
  <div class="two">${deck.names.map((n,i)=>`<label>${i==5?'Host':'Seat '+(i+1)}<input id="n${i}" maxlength="30" value="${esc(n)}"></label>`).join('')}</div>
  ${field('reserve','Personal reserve · seconds',deck.reserve,0,3600)}
+ <h3>Hubris</h3>
+ <div class="two">
+ ${field('betBudget','Total budget per player',deck.betBudget??20,1)}
+ ${field('betMax','Max bet per question',deck.betMax??5,1)}
+ </div>
+ <p class="muted">Each bet is limited by the maximum and the player’s remaining budget. Winnings do not refill the budget.</p>
  <p>Changes apply to new sessions only.</p><div class="row">${btn('settings','Save settings','')}${btn('close','Cancel')}</div>`);
 }
 let editing,index;
@@ -69,8 +77,11 @@ function edit(i){
  <label>Question<textarea id="prompt" rows="3">${esc(q.prompt)}</textarea></label>
  <div id="attachment">${photo(q)}</div><label>Optional photo<input id="file" type="file" accept="image/png,image/jpeg,image/webp"></label>
  ${btn('removePhoto','Remove photo','ghost')}
- <div id="rules"></div>
- <div id="timing"><div class="two">${field('seconds','Answer time · seconds',q.seconds,1)}<div id="prize"></div></div>
+ <div id="rules"></div><div id="challenge"></div>
+ <div id="timing">
+ ${toggle('comeback','Comeback · Double points for last place',q.comeback)}
+ <p class="muted">At the start of this question, everyone tied for last gets double gains. Penalties stay the same.</p>
+ <div class="two">${field('seconds','Answer time · seconds',q.seconds,1)}<div id="prize"></div></div>
  ${toggle('overtime','Allow personal overtime',q.overtime)}</div><div id="visibility"></div>
  <div class="row">${btn('commit','Save question','')}${btn('close','Cancel')}${i<deck.questions.length?btn('copy','Duplicate')+btn('delete','Delete','ghost'):''}</div>`);
  $('kind').onchange=()=>{
@@ -90,6 +101,7 @@ function choiceRow(text='',correct=false){
 }
 function rules(){
  const q=editing,k=q.kind;
+ $('challenge').innerHTML='';
  $('timing').hidden=k==='slide';
  if(k==='slide'){
    $('rules').innerHTML='<p class="hint">This stays on screen until you move on. No answers or timer.</p>';
@@ -101,36 +113,101 @@ function rules(){
  if(k==='multi')html=`<p>Tick every correct choice. Each correct pick earns 1 point and each wrong pick loses 1.</p>
  <div id="multiRows">${q.choices.map((t,i)=>choiceRow(t,q.correct.includes(i))).join('')}</div>
  ${btn('addOption','+ Add choice')}`;
- if(k==='choice')html=`<label>Choices · one per line<textarea id="choices">${esc(q.choices.join('\n'))}</textarea></label>${field('correct','Correct choice number (first = 1)',q.correct+1,1)}`;
+ if(k==='choice')html=`<label>Choices · one per line, blank lines ignored<textarea rows="6" id="choices">${esc(q.choices.join('\n'))}</textarea></label>${field('correct','Correct choice number (first = 1)',q.correct+1,1)}`;
  if(k==='speaker')html=select('correct','Speaker',deck.names,q.correct);
  if(['average','closest','exact','x'].includes(k))html=`<div class="two">${field('low','Minimum',q.low)}${field('high','Maximum',q.high)}</div>`;
  if(['closest','exact'].includes(k))html+=field('correct','Correct number',q.correct);
+ if(k==='measure')html=`<label>Target measurement<input id="measurement" inputmode="decimal" value="${esc(q.correct||'')}" placeholder="e.g. 1.75"></label>
+ <div class="two"><label>Unit<input id="unit" maxlength="24" value="${esc(q.unit)}" placeholder="cm, kg, m…"></label>${field('tolerance','Tolerance %',q.tolerance,0,100)}</div>
+ <p>Every guess within the percentage above or below the target counts.</p>`;
  if(k==='average')html+=field('offset','Add to average',q.offset);
  if(k==='pair')html=`<p>Points for your decision and your partner’s decision</p><div class="two">${['share','lose','steal','both'].map((f,i)=>field(f,['Share / Share','Share / Steal','Steal / Share','Steal / Steal'][i],q[f])).join('')}</div>`;
  if(k==='x')html+=`<div class="two">${field('samples','Number of draws',q.samples,1,50)}${field('tolerance','Tolerance %',q.tolerance,0,100)}${field('solo','Solo prize',q.solo)}${field('pickTime','Pick time · seconds',q.pickTime,1)}</div>`;
- if(k==='greed')html='Unique picks score their value. Among repeated picks, the most popular scores zero. Highest breaks a tie.';
+ if(k==='greed')html=`<div class="two">${field('greedMax','Highest number',q.greedMax??5,2)}${field('greedMultiplier','Point multiplier',q.greedMultiplier??1,1)}</div>
+ <p id="greedSummary"></p><span class="muted">The most popular repeated pick scores zero. Highest breaks a tie.</span>`;
  $('rules').innerHTML=`<div class="hint">${html||kinds[k]}</div>`;
+ if(k==='greed'){
+   let oldMax=q.greedMax??5;
+   const refresh=()=>{
+     const max=Number($('greedMax').value), multiplier=Number($('greedMultiplier').value);
+     $('greedSummary').textContent=max>=2&&multiplier>=1?greedRule(max,multiplier):'Enter a maximum of at least 2 and a multiplier of at least 1.';
+   };
+   $('greedMax').oninput=$('greedMultiplier').oninput=refresh;
+   $('greedMax').onchange=()=>{
+     const max=Number($('greedMax').value);
+     if(max<2||!$('greedMax').checkValidity())return;
+     // Keep a literal range such as "kies 1-5" in sync when the host changes it.
+     $('prompt').value=$('prompt').value.replace(/\b1(\s*[-–]\s*)(\d+)\b/, (text,dash,n)=>Number(n)===oldMax?'1'+dash+max:text);
+     oldMax=max;
+   };
+   refresh();
+ }
  $('prize').innerHTML=['pair','greed','multi'].includes(k)?'':field('points',k==='x'?'Group pool':k==='manual'?'Maximum points':'Points',q.points,0);
  $('visibility').innerHTML=(pre.includes(k)||k==='x'?toggle('live',k==='x'?'Reveal X after each duel':'Show live result after locking',q.live):'')+(pre.includes(k)?toggle('preplay','Include in host preplay',q.preplay):'')+(q.prior!==null?'<p>Saving resets the locked host guess.</p>':'');
+ if(['measure','choice','speaker','multi','exact','manual'].includes(k)){
+   $('challenge').innerHTML=select('before','Round mode',modes,q.before||'normal')+
+     '<div id="decisionSettings"></div>';
+   const renderDecision=()=>{
+     const mode=$('before').value,bet=mode==='bet';
+     $('prize').hidden=bet&&k!=='manual';
+     if($('preplay')){
+       $('preplay').disabled=bet;
+       if(bet)$('preplay').checked=false;
+     }
+     $('decisionSettings').innerHTML=mode==='normal'?'':field('decisionTime','Time to '+(bet?'bet':'predict')+' · seconds',q.decisionTime??15,1,3600)+
+       (bet?`<p>Gain or lose your stake instead of normal points. Each player has ${deck.betBudget??20} to spend across the round and can bet up to ${Math.min(deck.betBudget??20,deck.betMax??5)} per question. Change this in Seats & timing.</p>`
+       :field('bonus','Bonus for exact prediction',q.bonus??3,0)+'<p>Count all five players. Normal answer scoring still applies.</p>')+
+       (k==='manual'?'<p>Only full marks count as correct.</p>':k==='multi'?'<p>Only an exact set of choices counts as correct.</p>':'');
+   };
+   $('before').onchange=renderDecision;
+   renderDecision();
+ }
+}
+function readChoices(text,number){
+ const choices=text.split(/\r\n?|\n/).map(line=>line.trim()).filter(Boolean);
+ if(choices.length<2)throw Error('Enter at least two choices, each on a separate line.');
+ if(!Number.isInteger(number)||number<1||number>choices.length)
+   throw Error('Choose a correct answer from 1 to '+choices.length+'. Count only filled lines.');
+ return {choices,correct:number-1};
+}
+function readMulti(rows){
+ const choices=[],correct=[];
+ for(const row of rows){
+   const text=row.querySelector('input[type=text]').value.trim();
+   const checked=row.querySelector('input[type=checkbox]').checked;
+   if(checked&&!text)throw Error('Fill in the blank choice marked correct or untick it.');
+   if(!text)continue;
+   if(checked)correct.push(choices.length);
+   choices.push(text);
+ }
+ if(choices.length<2)throw Error('Fill in at least two choices.');
+ return {choices,correct};
+}
+function decimal(text){
+ const value=text.trim().replace(',','.');
+ if(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value))return null;
+ const n=Number(value);
+ return n<=1e100?n:null;
 }
 async function commit(){
  const q={...editing,prior:null,prompt:$('prompt').value.trim()};
- for(const id of ['low','high','correct','points','seconds','solo','pickTime','share','lose','steal','both','offset','samples','tolerance']){
+ q.before=$('before')?.value||'normal';
+ q.comeback=q.kind!=='slide'&&$('comeback').checked;
+ for(const id of ['greedMax','greedMultiplier','decisionTime','bonus','low','high','correct','points','seconds','solo','pickTime','share','lose','steal','both','offset','samples','tolerance']){
    if($(id)){
      if(!$(id).value||!$(id).checkValidity())throw Error('Check '+id);
      q[id]=Number($(id).value);
    }
  }
  for(const id of ['live','preplay','overtime'])q[id]=!!$(id)?.checked;
+ if(q.kind==='measure'){
+   q.correct=decimal($('measurement').value);
+   if(!q.correct)throw Error('Enter a positive target measurement.');
+   q.unit=$('unit').value.trim();
+ }
  if(q.kind==='slide')q.showBoard=$('showBoard').checked;
- if(q.kind==='multi'){
-   const rows=[...$('multiRows').children];
-   q.choices=rows.map(row=>row.querySelector('input[type=text]').value.trim());
-   q.correct=rows.flatMap((row,i)=>row.querySelector('input[type=checkbox]').checked?[i]:[]);
- }
- if(q.kind==='choice'){
-   q.choices=$('choices').value.split('\n').map(x=>x.trim());q.correct--;
- }
+ if(q.kind==='multi')Object.assign(q,readMulti($('multiRows').children));
+ if(q.kind==='choice')Object.assign(q,readChoices($('choices').value,q.correct));
  if($('file').files.length){
    const image=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=fail;reader.readAsDataURL($('file').files[0])});
    q.image=(await request('upload',{image})).image;
@@ -138,8 +215,15 @@ async function commit(){
  deck.questions[index]=q;
  await save();
 }
+function greedRule(max,multiplier){
+ return `Pick 1–${max}. Each scoring pick earns ${multiplier} × its value, up to ${max*multiplier} points.`;
+}
 function options(q,names){
- return {choice:q.choices,multi:q.choices,speaker:names,leader:names.slice(0,5),rank:[1,2,3,4,5],ghost:[1,2,3,4,5,6],greed:[1,2,3,4,5],pair:['Share','Steal']}[q.kind];
+ if(q.kind==='greed'){
+   const max=q.greedMax??5;
+   return max<=10?Array.from({length:max},(_,i)=>i+1):null;
+ }
+ return {predict:[0,1,2,3,4,5],choice:q.choices,multi:q.choices,speaker:names,leader:names.slice(0,5),rank:[1,2,3,4,5],ghost:[1,2,3,4,5,6],pair:['Share','Steal']}[q.kind];
 }
 function answerLabel(q,names,v){
  if(v==null)return 'No answer';
@@ -166,15 +250,20 @@ function inputs(q,names,mode,s){
  if(q.kind==='slide')return slideNote(q);
  const opts=options(q,names);
  let control;
- if(q.kind==='multi')control=`<p class="muted">Select all that apply. Wrong picks count against you.</p>
+ if(q.kind==='bet')control=`<p><b>${s.remaining} left</b> · ${s.betsLeft} more after this</p>
+ <p class="muted">Win or lose your stake. Choose 0 to pass.</p>
+ <label>Stake · 0 to ${q.high}<input id="entry" inputmode="numeric" min="0" max="${q.high}" step="1" type="number" value="${esc(answer)}"></label>`;
+ else if(q.kind==='measure')control=`<label>Your guess ${esc(q.unit)} · ±${q.tolerance}%<input id="entry" inputmode="decimal" value="${esc(answer)}"></label>`;
+ else if(q.kind==='multi')control=`<p class="muted">${q.before==='bet'?'Select exactly the correct set to win your bet.':'Select all that apply. Wrong picks count against you.'}</p>
  <div class="multi-picks">${opts.map((t,i)=>`<label><input type="checkbox" name="picks" value="${i}" ${answer?.includes(i)?'checked':''}><span>${esc(t)}</span></label>`).join('')}</div>`;
  else if(opts)control=`<div class="opts">${opts.map((t,i)=>{
    const val=typeof t==='number'?t:i;
    return btn('pick:'+val,optionText(s,q,i,t),answer===val?'chosen':'');
  }).join('')}</div>`;
+ else if(q.kind==='greed')control=`<label>1 to ${q.greedMax}<input id="entry" inputmode="numeric" type="number" step="1" min="1" max="${q.greedMax}" value="${esc(answer)}"></label>`;
  else if(q.kind==='manual')control=`<textarea id="entry" aria-label="Your answer" maxlength="500" rows="4" placeholder="Your guess">${esc(answer)}</textarea>`;
  else control=`<label>${q.low} to ${q.high}<input aria-label="Number" id="entry" inputmode="${q.low<0?'text':'numeric'}" type="number" step="1" min="${q.low}" max="${q.high}" value="${esc(answer)}"></label>`;
- return control+btn(mode,mode==='previewOnly'?'Preview only':'Lock answer','wide red',answer===null||mode==='previewOnly');
+ return control+btn(mode,mode==='previewOnly'?'Preview only':q.kind==='bet'?'Lock bet':q.kind==='predict'?'Lock prediction':'Lock answer','wide red',answer===null||mode==='previewOnly');
 }
 function preview(i,prior){
  index=i;answer=null;
@@ -209,11 +298,13 @@ function result(s){
  }
  const own=s.value!=null&&['speaker','leader'].includes(q.kind)?person(s,s.value):esc(answerLabel(q,s.names,s.value));
  let detail='';
- if(s.right!=null&&s.outcome!=='correct'){
+ if(q.kind==='measure'&&s.right!=null){
+   detail=`Target · <b>${s.right} ${esc(q.unit)}</b> · ±${q.tolerance}%`;
+ }else if(s.right!=null&&s.outcome!=='correct'){
    detail=`Correct answer · <b>${s.speakerSeat!=null?person(s,s.speakerSeat):esc(s.right)}</b>`;
  }
  if(s.counts){
-   detail=`<div class="votes">${[1,2,3,4,5].map(n=>`<span class="${s.bad===n?'warn':''}"><b>${n}</b><br>×${s.counts[n]||0}</span>`).join('')}</div>${s.bad?'Losing number · '+s.bad:'All picks count'}`;
+   detail=`<div class="votes">${(options(q,s.names)??Object.keys(s.counts).map(Number)).map(n=>`<span class="${s.bad===n?'warn':''}"><b>${n}</b><br>×${s.counts[n]||0}</span>`).join('')}</div>${s.bad?'Losing number · '+s.bad:'All picks count'}`;
  }
  if(s.mean!=null)detail=`Average ${s.mean.toFixed(2)} · Target <b>${s.target.toFixed(2)}</b>`;
  if(s.leaders)detail='In first place when the question began<br>'+s.leaders.map(p=>person(s,p)).join(' · ');
@@ -229,15 +320,21 @@ function result(s){
  ${detail?`<div class="result-detail">${detail}</div>`:''}
  ${pending?`<p class="muted">${s.count} / ${s.active.length} finished</p>`:''}`;
 }
+function challengeResult(s){
+ if(s.actual!=null&&Object.hasOwn(s,'predicted'))return `<div class="hint"><b>${s.predicted===s.actual?'✓ Correct prediction':s.predicted==null?'No prediction':'Prediction missed'}</b><br>${s.predicted==null?'':'You predicted '+s.predicted+' · '}${s.actual} of 5 correct</div>`;
+ if(s.stake!=null)return `<div class="hint">${s.delta==null?'Your stake · '+s.stake:s.delta===0?'No points wagered':(s.delta>0?'+':'')+s.delta+' points'}</div>`;
+ return '';
+}
 function phoneRound(s,playing){
- if(s.locked||s.outcome)return result(s);
+ if(s.locked||s.outcome)return result(s)+challengeResult(s);
  if(!playing)return s.q.kind==='x'?details(s):'<p>Waiting for the next turn…</p>';
- return `<h1>${esc(s.q.prompt)}</h1>${photo(s.q)}${details(s)}${inputs(s.q,s.names,'lock',s)}`;
+ return `${s.stake!=null?'<small>Stake · '+s.stake+'</small>':''}<h1>${esc(s.q.prompt)}</h1>${photo(s.q)}${details(s)}${inputs(s.q,s.names,'lock',s)}`;
 }
 function scores(s){
  return Object.keys(s.scores).sort((a,b)=>s.scores[b]-s.scores[a]).map(p=>`<div class="row item"><b class="number">${1+Object.values(s.scores).filter(n=>n>s.scores[p]).length}</b><b>${person(s,p)}</b><span class="score end">${s.scores[p]}</span></div>`).join('')+(s.ghostRanks?.length?'<div class="hint">Host comparison rank · '+s.ghostRanks.join(', ')+'</div>':'');
 }
 function details(s){
+ if(s.q.kind==='measure'&&(host||tv))return `<p>Answer in ${esc(s.q.unit)||'numbers'} · ±${s.q.tolerance}%</p>`;
  if(s.q.kind==='x'){
    const picking=s.phase==='open'&&s.step%2===0;
    return `<div class="hint"><b>Duel ${1+Math.floor(s.step/2)} / 5 · ${person(s,s.challenger)}</b><p>${picking?(s.me===s.challenger?'Choose your secret X':'Choosing a secret X…'):'Guess X within ±'+s.q.tolerance+'%'}</p>
@@ -245,13 +342,16 @@ function details(s){
    ${Object.hasOwn(s,'secret')?`<b>${s.secret===null?'Forfeit':'X = '+s.secret+' · '+(s.groupWon?'Team wins':'Challenger wins')}</b>`:''}</div>`;
  }
  if(s.q.kind==='pair'){
+   if(host&&s.locked)return '';
    return `<p>Round ${s.step+1} of 2 ${s.partner!=null?' · With '+person(s,s.partner):''}</p>${s.nextPartner!=null?`<div class="hint">${person(s,s.nextPartner)} previously chose <b>${esc(answerLabel(s.q,s.names,s.previous))}</b></div>`:''}`;
  }
  return '';
 }
 function scoring(q){
+ if(q.kind==='bet'||q.before==='bet')return 'Correct · win your stake. Incorrect or blank · lose it.';
+ if(q.kind==='predict')return q.points+' bonus points for predicting the exact count';
  if(q.kind==='multi')return '+1 per correct pick · −1 per wrong pick';
- if(q.kind==='greed')return 'Unique picks always score. Highest tied repeat loses.';
+ if(q.kind==='greed')return greedRule(q.greedMax??5,q.greedMultiplier??1);
  if(q.kind==='pair')return 'Both share · '+q.share+' each. One steals · '+q.steal+' for stealing, '+q.lose+' for sharing. Both steal · '+q.both+' each.';
  if(q.kind==='x')return 'Solo prize · '+q.solo+' pts. Team pool · '+q.points+' pts shared equally.';
  if(q.kind==='average')return 'Target · average '+(q.offset<0?'−':'+')+' '+Math.abs(q.offset)+' · '+q.points+' pts to split';
@@ -266,7 +366,7 @@ function slide(q){
 }
 function heading(s){
  if(s.q.kind==='slide')return slide(s.q)+'<p class="muted">'+slideNote(s.q)+'</p>';
- return `<p class="badge">${s.practice?'Practice · ':''}Question ${s.i+1} / ${s.total} · ${kinds[s.q.kind]}</p><h1>${esc(s.q.prompt)}</h1>${photo(s.q)}${details(s)}<p class="muted">${scoring(s.q)}</p>`;
+ return `<p class="badge">${s.practice?'Practice · ':''}${s.q.comeback?'Comeback · ':''}Question ${s.i+1} / ${s.total} · ${decisions[s.q.kind]||kinds[s.q.kind]}</p><h1>${esc(s.q.prompt)}</h1>${photo(s.q)}${details(s)}<p class="muted">${scoring(s.q)}</p>${s.actual!=null?`<h2>${s.actual} of 5 correct</h2>`:''}`;
 }
 function hostPreview(s){
  if(!s.upcoming)return '';
@@ -274,26 +374,51 @@ function hostPreview(s){
  if(q.kind==='slide')return `<section class="hint preview"><small class="badge">Private preview · Round announcement</small>
    ${slide(q)}<p>${slideNote(q)}</p>
    ${s.phase==='open'?'':btn('start',q.showBoard?'Show announcement & leaderboard':'Show announcement','red')}</section>`;
+ const first=q.before&&step===0;
+ const label=first?(q.before==='bet'?'Start betting':'Start predictions'):'Show question & start timer';
  let info=q.seconds+'s to answer';
+ if(first)info=q.decisionTime+'s to '+(q.before==='bet'?'bet':'predict')+' · '+info;
+ if(q.comeback)info='Comeback ×2 · '+info;
+ if(q.before==='predict')info+=' · Exact prediction +'+q.bonus;
+ if(q.kind==='measure')info+=' · ±'+q.tolerance+'% '+esc(q.unit);
  if(q.low!=null)info+=' · '+q.low+' to '+q.high;
  if(q.kind==='pair')info+=' · Round '+(step+1)+' of 2';
  if(q.kind==='x')info+=` · ${person(s,step/2)} picks X in ${q.pickTime}s · ${q.samples} draws · ±${q.tolerance}%`;
  return `<section class="hint preview"><small class="badge">Private preview · Question ${i+1} · ${kinds[q.kind]}</small>
+ ${first?'<p>Read the question aloud. Players lock their '+(q.before==='bet'?'bets':'predictions')+' before you show the question.</p>':''}
  <h2>${esc(q.prompt)}</h2>${photo(q)}
  ${opts?`<div class="opts">${opts.map((o,j)=>`<b>${optionText(s,q,j,o)}</b>`).join('')}</div>`:''}
  <p>${scoring(q)}</p><p class="muted">${info} · ${q.overtime?'Overtime allowed':'No overtime'}</p>
- ${s.phase==='open'?'':btn('start','Show question & start timer','red')}</section>`;
+ ${s.phase==='open'?'':btn('start',label,'red')}</section>`;
+}
+function hostSeat(s){
+ if(s.q?.kind!=='pair'||s.phase==='final')return '';
+ if(s.locked)return `<div class="center">${result(s)}</div>`;
+ answer=s.value??null;
+ return `<section class="hint"><small class="badge">Your turn · ${person(s,'5')}</small>
+ ${inputs(s.q,s.names,'lock',s)}${s.practice?'<small>Lock your choice before filling the other seats.</small>':''}</section>`;
+}
+function reserveDisplay(s,p,now){
+ const running=s.phase==='open'&&s.q.overtime&&s.active.includes(p)&&!s.done.includes(p)&&now>s.deadline;
+ const left=Math.max(0,s.reserves[p]-(running?now-s.deadline:0));
+ return {running,seconds:Math.ceil(left/1000)};
+}
+function overtimePanel(s){
+ return `<section class="card"><small class="badge">Host only</small><h2>Overtime left</h2>
+ ${s.names.map((_,i)=>`<div class="row reserve-row">${person(s,i)}<b class="end" id="reserve-${i}">${reserveDisplay(s,String(i),s.now).seconds}s</b></div>`).join('')}</section>`;
 }
 function controller(s){
  $('nav').innerHTML=`<a class="btn alt" href="/#host=${key}">Editor</a><a class="btn alt" target="_blank" href="?room=${room}&tv">TV view ↗</a>`;
  const open=s.phase==='open',last=s.phase==='review'&&s.i+1===s.total;
  app.innerHTML=`<div class="grid"><div><section class="card">
  ${s.q?heading(s):'<small>Waiting room</small><h1>Gather everyone</h1><p>Open the TV view or have your family scan below. Keep this dashboard private.</p>'+qr(s.url)}
- <div class="row item">${open?`<span class="time" id="time"></span><b>${s.count} / ${s.active.length} finished</b>${s.practice?btn('simulate','Fill remaining seats','red'):''}`:
+ ${s.q?.comeback?`<div class="hint"><b>Comeback ×2</b> · ${s.comebackSeats.map(p=>person(s,p)).join(' · ')}</div>`:''}
+ ${hostSeat(s)}
+ <div class="row item">${open?`<span class="time" id="time"></span><b>${s.count} / ${s.active.length} finished</b>${s.practice?btn('simulate','Fill remaining seats','red',s.q.kind==='pair'&&!s.locked):''}`:
  s.phase==='final'?'<h2>Results revealed</h2>':last?btn('reveal','Reveal final standings','red',!!s.pending):''}
  ${btn('invite','Join links')}${s.mark?btn('grade','Mark answers ('+s.pending+')'):''}</div>${hostPreview(s)}</section>
  <section class="card"><h2>Seats</h2>${s.names.map((n,p)=>`<div class="row item"><b>${person(s,p)}</b><span class="muted">${p===5?'Host seat':s.joined.includes(String(p))?'Joined':'Unclaimed'}</span><div class="end">${s.done.includes(String(p))?'✓ Locked ':''}${p<5&&s.joined.includes(String(p))?btn('release:'+p,'Release','ghost'):''}</div></div>`).join('')}</section></div>
- <aside><div class="card"><small class="badge">${s.practice?'Practice':'Private'} · Host only</small><h2>Standings</h2>${scores(s)}
+ <aside>${overtimePanel(s)}<div class="card"><small class="badge">${s.practice?'Practice':'Private'} · Host only</small><h2>Standings</h2>${scores(s)}
  ${s.snapshot?`<p>Host comparison rank · ${s.snapshot.ghost}</p>`:''}</div>
  ${s.practice?'<div class="card"><h3>Practice controls</h3><p>Claim any seat in a player tab. Fill the rest with simulated answers.</p><a target="_blank" href="?room='+room+'">Open player tab ↗</a></div>':''}</aside></div>`;
 }
@@ -311,7 +436,7 @@ function renderScreen(s){
  if(host)return controller(s);
  if(s.phase==='final'){
    app.innerHTML=`<div class="player card"><h1>Final standings</h1>${scores(s)}
-   ${s.delayed?.length?'<h2>Your results</h2>'+s.delayed.map(d=>`<p>Question ${d.number} · ${verdicts[d.outcome]}</p>`).join(''):''}</div>`;return;
+   ${s.delayed?.length?'<h2>Your results</h2>'+s.delayed.map(d=>`<p>Question ${d.number} · ${verdicts[d.outcome]}</p>${challengeResult(d)}`).join(''):''}</div>`;return;
  }
  if(s.q?.kind==='slide'&&(tv||s.me!==null)){
    app.innerHTML=`<section class="${tv?'tv':'player center'} card">${slide(s.q)}
@@ -331,19 +456,27 @@ function renderScreen(s){
    return;
  }
  const playing=s.phase==='open'&&s.active.includes(s.me)&&!s.locked;
- const signature=[s.me,s.turn,s.phase,s.locked].join('/');
+ const signature=[s.me,s.turn,s.phase,s.locked,s.me==='5'?s.value:null].join('/');
  if(playing&&$('entryArea')?.dataset.signature===signature){
    app.querySelectorAll('[data-seat]').forEach(el=>{el.outerHTML=person(s,el.dataset.seat)});
    return;
  }
  answer=s.value??null;
  app.innerHTML=`<div class="player center"><div class="card">
- ${s.q?`<div class="round-top"><small>${s.i+1} / ${s.total}</small>
+ ${s.q?`<div class="round-top"><small>${s.q.comeback?'Comeback · ':''}${s.i+1} / ${s.total}</small>
  ${playing?'<div class="time" id="time"></div><small id="bank"></small>':''}</div>
  <div id="entryArea" data-signature="${signature}">${phoneRound(s,playing)}</div>`:'<h1>You’re in!</h1><p>Waiting for the host to start…</p>'+btn('join:'+s.me,'Edit nickname')+roster(s)}</div></div>`;
 }
 function tick(){
  if(!state?.q)return;
+ if(host&&state.reserves){
+   const now=Date.now()+clockOffset;
+   for(const p of Object.keys(state.reserves)){
+     const el=$('reserve-'+p),display=reserveDisplay(state,p,now);
+     el.textContent=display.seconds+'s';
+     el.classList.toggle('warn',display.running);
+   }
+ }
  const left=state.deadline-Date.now()-clockOffset,late=left<0;
  if($('time')){
    const n=Math.ceil(Math.abs(left)/1000);
@@ -381,7 +514,7 @@ document.addEventListener('input',e=>{
  }
  if(e.target.id!=='entry')return;
  const el=e.target;
- answer=el.value.trim()&&el.checkValidity()?(el.type==='number'?Number(el.value):el.value):null;
+ answer=el.inputMode==='decimal'?decimal(el.value):el.value.trim()&&el.checkValidity()?(el.type==='number'?Number(el.value):el.value):null;
  change();
 });
 async function action(a,i,n){
@@ -390,7 +523,8 @@ async function action(a,i,n){
  case 'close':dialog.close();return;
  case 'setup':return setup();
  case 'settings':
-   deck.names=deck.names.map((_,j)=>$('n'+j).value.trim());deck.reserve=Number($('reserve').value);return save();
+   deck.names=deck.names.map((_,j)=>$('n'+j).value.trim());deck.reserve=Number($('reserve').value);deck.betBudget=Number($('betBudget').value);
+   deck.betMax=Number($('betMax').value);return save();
  case 'addOption':
    $('multiRows').insertAdjacentHTML('beforeend',choiceRow());
    $('multiRows').lastElementChild.querySelector('input[type=text]').focus();return;
@@ -408,6 +542,7 @@ async function action(a,i,n){
    location.href='?room='+b.games[0].room+'#host='+key;return;
  }
  case 'pick':
+   if(host&&room)return update('draft',{turn:state.turn,value:i});
    answer=i;
    document.querySelectorAll('.opts button').forEach(b=>b.classList.toggle('chosen',b.dataset.action==='pick:'+i));
    return change();

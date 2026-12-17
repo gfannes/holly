@@ -82,7 +82,7 @@ dialog::backdrop{background:#062c26ad}
 .verdict h1{margin:0;font-size:clamp(28px,6vw,42px)}
 .verdict p{margin:8px 0 0}
 .result-detail{margin:10px 0 18px}
-.votes{display:flex;justify-content:space-evenly;margin-bottom:10px;font-size:14px}
+.votes{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-evenly;margin-bottom:10px;font-size:14px}
 .votes b{font: bold 24px Georgia}
 .choice-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .choice-row input[type=text]{min-width:0;margin:0}
@@ -90,3 +90,5 @@ dialog::backdrop{background:#062c26ad}
 .multi-picks{display:grid;gap:8px;margin:12px 0 18px}
 .multi-picks label{display:flex;align-items:center;gap:6px;text-align:left;background:var(--soft);border:2px solid transparent;border-radius:12px;padding:5px 12px 5px 4px;font:600 17px/1.35 system-ui;text-transform:none;letter-spacing:0;cursor:pointer;overflow-wrap:anywhere}
 .multi-picks label:has(:checked){border-color:var(--ink);background:#d6ebde}
+.reserve-row{padding:7px 0;border-top:1px solid var(--line);font-size:15px}
+.reserve-row b{font-variant-numeric:tabular-nums}

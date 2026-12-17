@@ -89,6 +89,8 @@ class Store:
                     game.check(p is not None, "Claim your seat first")
                     game.nickname(s, p, b.get("nickname"))
                 elif op in ("lock", "draft"):
+                    if admin and "5" in s["active"]:
+                        p = "5"
                     game.check(
                         p is not None and b["turn"] == s["turn"], "Question changed"
                     )
@@ -101,6 +103,9 @@ class Store:
                     self.control(s, b, op, now)
                 if op != "poll":
                     self.put(room, s)
+                # The laptop and the optional host phone share one playing seat.
+                if admin and "5" in s["active"]:
+                    p = "5"
                 v = game.view(s, p, now)
                 if op == "join":
                     v["token"] = token
@@ -109,6 +114,8 @@ class Store:
                         upcoming=game.upcoming(s),
                         scores=s["scores"],
                         done=list(s["answers"]),
+                        comebackSeats=s.get("comebackSeats", []),
+                        reserves=s["reserve"].copy(),
                         url=self.url + "?room=" + room,
                         pending=len(s["pending"]),
                         hostToken=s["tokens"]["5"],

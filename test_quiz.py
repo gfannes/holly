@@ -94,6 +94,195 @@ class Rules(unittest.TestCase):
             with self.assertRaises(ValueError):
                 g.validate(s["deck"])
 
+    def test_prediction(self):
+        s = self.begin(
+            "choice",
+            before="predict",
+            bonus=4,
+            correct=0,
+            preplay=True,
+            prior=0,
+            image="/images/private",
+        )
+        g.validate(s["deck"])
+        self.assertEqual(g.upcoming(s)["q"]["image"], "/images/private")
+        for p in (None, "0"):
+            v = g.view(s, p, 1)
+            self.assertEqual(v["q"]["kind"], "predict")
+            self.assertNotIn("choices", v["q"])
+            self.assertNotIn("/images/private", json.dumps(v))
+        with self.assertRaises(ValueError):
+            g.submit(s, "0", 6, 1)
+        for p, guess in zip(g.PLAYERS, [2, 3, 2, 0, 5]):
+            g.submit(s, p, guess, 1)
+        self.assertEqual(s["phase"], "between")
+        self.assertFalse(s["history"])
+        g.start(s, 100)
+        self.assertEqual(s["turn"], 2)
+        self.assertNotIn("actual", g.view(s, "0", 100))
+        for p, v in zip(g.PLAYERS, [1, 0, 0, 1, 1]):
+            g.submit(s, p, v, 101)
+        self.assertEqual(list(s["scores"].values()), [4, 5, 9, 0, 0])
+        self.assertEqual(s["comparison"]["0"], 0)
+        self.assertEqual(s["comparison"]["ghost"], 5)
+        v = g.view(s, "0", 102)
+        self.assertEqual((v["outcome"], v["actual"], v["predicted"]), ("wrong", 2, 2))
+        self.assertNotIn("decisions", v)
+
+    def test_hubris_cap(self):
+        s = self.begin("choice", before="bet")
+        self.assertEqual(g.view(s, "0", 1)["q"]["high"], 5)
+        for lock in (False, True):
+            with self.assertRaises(ValueError):
+                g.submit(s, "0", 6, 1, lock)
+        s["deck"]["betMax"] = 7
+        s["budget"]["1"] = 3
+        s["budget"]["2"] = 0
+        self.assertEqual(g.view(s, "1", 1)["q"]["high"], 3)
+        g.submit(s, "0", 7, 1)
+        s["practice"] = True
+        with patch.object(g.rng, "randint", side_effect=lambda lo, hi: hi):
+            g.simulate(s, 2)
+        self.assertEqual(list(s["decisions"].values()), [7, 3, 0, 7, 7])
+        self.assertEqual(s["budget"]["0"], 13)
+
+    def test_hubris_cap_validation(self):
+        deck = g.starter()
+        for value in (0, -1, 2.5, True):
+            with self.assertRaises(ValueError):
+                g.validate(dict(deck, betMax=value))
+        del deck["betMax"]
+        self.assertEqual(g.session(deck, False)["deck"]["betMax"], 5)
+
+    def test_shared_budget(self):
+        s = self.begin("choice", before="bet", correct=1)
+        s["deck"]["betMax"] = 20
+        s["deck"]["questions"].append(
+            g.question("multi", "More", before="bet", correct=[0])
+        )
+        with self.assertRaises(ValueError):
+            g.submit(s, "0", -1, 1)
+        for p, stake in zip(g.PLAYERS, [20, 10, 5, 0, 9]):
+            g.submit(s, p, stake, 1)
+        s = json.loads(json.dumps(s))
+        g.start(s, 2)
+        for p in g.PLAYERS[:-1]:
+            g.submit(s, p, 0 if p == "1" else 1, 3)
+        g.expire(s, 65000)
+        self.assertEqual(list(s["scores"].values()), [20, -10, 5, 0, -9])
+        self.assertEqual(g.view(s, "4", 65000)["delta"], -9)
+        g.start(s, 66000)
+        self.assertEqual(g.view(s, "0", 66000)["remaining"], 0)
+        self.assertEqual(g.view(s, "1", 66000)["remaining"], 10)
+        for p, v in [("0", 1), ("1", 11), ("2", 16)]:
+            with self.assertRaises(ValueError):
+                g.submit(s, p, v, 66001)
+        g.submit(s, "1", 10, 66001, False)
+        g.expire(s, 120000)
+        g.start(s, 120001)
+        g.submit(s, "1", [0, 1], 120002)
+        g.expire(s, 190000)
+        self.assertEqual(s["scores"]["1"], -20)
+        self.assertEqual(s["budget"]["1"], 0)
+
+    def test_deferred_grade(self):
+        for mode in ("predict", "bet"):
+            s = self.begin("manual", before=mode, points=2)
+            s["deck"]["questions"].append(g.question("choice", "Next"))
+            for p in g.PLAYERS:
+                g.submit(s, p, 1, 1)
+            g.start(s, 2)
+            for p in g.PLAYERS[:2]:
+                g.submit(s, p, "test", 3)
+            g.expire(s, 70000)
+            self.assertEqual(g.view(s, "0", 70000)["outcome"], "grading")
+            g.start(s, 70001)
+            g.mark(s, 0, [2 if r["p"] == "0" else 1 for r in s["pending"][0]["rows"]])
+            self.assertEqual(
+                list(s["scores"].values()),
+                [5, 4, 3, 3, 3] if mode == "predict" else [1, -1, -1, -1, -1],
+            )
+
+    def test_measurement(self):
+        s = self.begin("measure", correct=1.8, unit="m", tolerance=5, points=4)
+        g.validate(s["deck"])
+        guesses = [1.71, 1.89, 1.7099, 1.8901, 1.8]
+        for p, value in zip(g.PLAYERS, guesses):
+            v = g.view(s, p, 1)
+            self.assertNotIn("correct", v["q"])
+            self.assertNotIn("right", v)
+            self.assertNotIn("draws", v)
+            g.submit(s, p, value, 1)
+            self.assertEqual(g.view(s, p, 1)["right"], 1.8)
+        self.assertEqual(list(s["scores"].values()), [4, 4, 0, 0, 4])
+        self.assertEqual(g.view(s, "2", 2)["outcome"], "wrong")
+
+    def test_measurement_hubris(self):
+        s = self.begin("measure", before="bet", correct=250, unit="g", live=False)
+        g.validate(s["deck"])
+        for p in g.PLAYERS:
+            g.submit(s, p, 3, 1)
+        g.start(s, 2)
+        for invalid in [-1, False, "250", float("nan"), float("inf")]:
+            with self.assertRaises(ValueError):
+                g.submit(s, "0", invalid, 3)
+        g.submit(s, "0", 262.5, 3)
+        self.assertNotIn("right", g.view(s, "0", 3))
+        g.submit(s, "1", 262.51, 3)
+        g.expire(s, 65000)
+        self.assertEqual(g.view(s, "0", 65000)["right"], 250)
+        self.assertEqual(list(s["scores"].values()), [3, -3, -3, -3, -3])
+        g.current(s)["correct"] = 0
+        with self.assertRaises(ValueError):
+            g.validate(s["deck"])
+
+    def test_comeback_tracks_last_place_per_question(self):
+        deck = g.starter()
+        deck["questions"] = [
+            g.question("choice", "Q", comeback=enabled, points=4)
+            for enabled in (True, True, False)
+        ]
+        s = g.session(deck, False)
+        s["scores"] = dict(zip(g.PLAYERS, [0, 0, 2, 3, 4]))
+        for i, eligible in enumerate((["0", "1"], ["2"], [])):
+            g.start(s, i * 10)
+            self.assertEqual(s["comebackSeats"], eligible)
+            for p in g.PLAYERS:
+                self.assertNotIn("comebackSeats", g.view(s, p, i * 10))
+                g.submit(s, p, 0, i * 10 + 1)
+        self.assertEqual(list(s["scores"].values()), [16, 16, 18, 15, 16])
+
+    def test_comeback_hubris(self):
+        s = self.begin("choice", comeback=True, before="bet")
+        for p in g.PLAYERS:
+            g.submit(s, p, 3, 1)
+        g.start(s, 2)
+        for p in g.PLAYERS:
+            g.submit(s, p, int(p) % 2, 3)
+        self.assertEqual(g.view(s, "0", 4)["delta"], 6)
+        self.assertEqual(g.view(s, "1", 4)["delta"], -3)
+        self.assertEqual(s["budget"]["0"], 17)
+        self.assertEqual(list(s["scores"].values()), [6, -3, 6, -3, 6])
+
+    def test_comeback_deferred_marking(self):
+        s = self.begin("manual", points=2, comeback=True)
+        s["deck"]["questions"].extend(
+            [
+                g.question("choice", "Normal"),
+                g.question("choice", "Next", comeback=True),
+            ]
+        )
+        g.submit(s, "0", "Answer", 1)
+        g.expire(s, 61000)
+        g.start(s, 62000)
+        g.expire(s, 130000)
+        with self.assertRaisesRegex(ValueError, "Mark pending"):
+            g.start(s, 130001)
+        g.mark(s, 0, [1])
+        self.assertEqual(s["scores"]["0"], 2)
+        g.start(s, 130002)
+        self.assertEqual(s["comebackSeats"], g.PLAYERS[1:])
+
     def test_greed(self):
         for answers, zero in [
             ([1, 2, 3, 4, 5], None),
@@ -106,6 +295,32 @@ class Rules(unittest.TestCase):
             self.assertEqual(
                 list(s["scores"].values()), [0 if a == zero else a for a in answers]
             )
+
+    def test_configurable_greed(self):
+        s = self.begin("greed", greedMax=8, greedMultiplier=2, preplay=True, prior=7)
+        g.validate(s["deck"])
+        with self.assertRaises(ValueError):
+            g.submit(s, "0", 9, 1)
+        for p, n in zip(g.PLAYERS, [6, 6, 7, 7, 8]):
+            g.submit(s, p, n, 1)
+        self.assertEqual(list(s["scores"].values()), [12, 12, 0, 0, 16])
+        self.assertEqual(s["comparison"]["ghost"], 0)
+        self.assertEqual(g.view(s, "4", 2)["bad"], 7)
+        self.assertEqual(g.view(s, None, 2)["q"]["greedMax"], 8)
+
+    def test_legacy_greed(self):
+        s = self.begin("greed", high=100)
+        q = g.current(s)
+        del q["greedMax"], q["greedMultiplier"]
+        g.validate(s["deck"])
+        self.assertFalse(g.valid(q, 6, s["names"]))
+        self.assertEqual(g.ordinary(q, {"0": 5}, None), {"0": 5})
+        self.assertEqual(g.view(s, "0", 1)["q"]["greedMultiplier"], 1)
+        for key, value in [("greedMax", 1), ("greedMultiplier", 0)]:
+            q[key] = value
+            with self.assertRaises(ValueError):
+                g.validate(s["deck"])
+            del q[key]
 
     def test_average_ties_and_ghost(self):
         # Mean 40, target 35, equal distances from opposite sides.
@@ -221,6 +436,35 @@ class Sessions(unittest.TestCase):
 
     def host(self, op="poll", **kw):
         return self.db.request(dict(key=quiz.HOST_KEY, op=op, **kw), True)
+
+    def test_host_pair_and_reserves(self):
+        room = self.host("create", revision=0, practice=True, only=2)["games"][0][
+            "room"
+        ]
+        lobby = self.host(room=room)
+        self.assertEqual(lobby["reserves"], dict.fromkeys(g.ALL, 30000))
+        phone = dict(room=room, token=lobby["hostToken"])
+        with patch("quiz.time.time_ns", return_value=0):
+            first = self.host("start", room=room, turn=0)
+        self.assertEqual((first["me"], first["partner"]), ("5", "4"))
+        with patch("quiz.time.time_ns", return_value=33_000_000_000):
+            self.host("draft", room=room, turn=1, value=0)
+            self.assertEqual(self.db.request(phone)["value"], 0)
+            locked = self.host("lock", room=room, turn=1, value=0)
+            self.assertTrue(self.db.request(phone)["locked"])
+            self.assertEqual(locked["reserves"]["5"], 27000)
+            self.assertNotIn("reserves", self.db.request(phone))
+            self.assertNotIn("reserves", self.db.request(dict(room=room)))
+            with self.assertRaises(ValueError):
+                self.db.request(dict(phone, op="lock", turn=1, value=1))
+            self.host("simulate", room=room, turn=1)
+            second = self.host("start", room=room, turn=1)
+            self.assertEqual(second["partner"], "0")
+            self.assertIn("previous", second)
+            self.assertIsNone(second["value"])
+            self.db.request(dict(phone, op="lock", turn=2, value=1))
+            self.assertTrue(self.host(room=room)["locked"])
+            self.assertEqual(self.host(room=room)["value"], 1)
 
     def test_private_preview(self):
         room = self.host("create", revision=0, practice=True)["games"][0]["room"]
