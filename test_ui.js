@@ -17,6 +17,9 @@ for(const [i,mode] of ['host','phone','tv'].entries()){
     if(!i){
         run('book=fixture.book;home();setup();deck.questions.forEach((q,i)=>{edit(i);preview(i,false)})');
         assert.match(elements.app.innerHTML,/Guess the X/);
+        run("state={mark:{q:{before:'bet',points:12},texts:['guess']}};grade()");
+        assert.match(elements.dialog.innerHTML,/award:0:0"[^>]*>Wrong<.*award:0:1"[^>]*>Right</);
+        assert.doesNotMatch(elements.dialog.innerHTML,/type="number"/);
         const reserve=run('reserveDisplay');
         const timer={phase:'open',q:{overtime:true},active:['0','1'],done:['1'],deadline:10000,reserves:{0:30000,1:25000,5:30000}};
         assert.equal(reserve(timer,'0',14000).seconds,26);

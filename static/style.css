@@ -92,3 +92,7 @@ dialog::backdrop{background:#062c26ad}
 .multi-picks label:has(:checked){border-color:var(--ink);background:#d6ebde}
 .reserve-row{padding:7px 0;border-top:1px solid var(--line);font-size:15px}
 .reserve-row b{font-variant-numeric:tabular-nums}
+.comment-frame{display:block;position:relative;container-type:inline-size;overflow:hidden;margin:12px auto;cursor:zoom-in}
+.comment-frame .photo{position:absolute;top:0;left:0;height:100cqw;width:auto;max-height:none;max-width:none;margin:0;transform-origin:top left;transform:rotate(90deg) translateY(-100%)}
+.comment-frame.zoomed{overflow:auto;cursor:zoom-out}
+.comment-frame.zoomed .photo{height:200cqw}

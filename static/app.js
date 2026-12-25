@@ -10,7 +10,19 @@ const modes={normal:'Standard',predict:'Predict how many get it right',bet:'Hubr
 const decisions={predict:'Prediction',bet:'Hubris'};
 const pre=['measure','choice','multi','speaker','exact','closest','average','greed'];
 const btn=(a,t,c='alt',dis=false)=>`<button type="button" class="${c}" data-action="${a}" ${dis?'disabled':''}>${t}</button>`;
-const photo=q=>q.image?`<a href="${esc(q.image)}" target="_blank"><img class="photo" src="${esc(q.image)}" alt="Question attachment"></a>`:'';
+const photo=q=>q.image?`<a href="${esc(q.image)}" target="_blank"><img class="photo" ${/niki zijn commentaar/i.test(q.prompt)?'data-comment':''} src="${esc(q.image)}" alt="Question attachment"></a>`:'';
+// Fit sideways handwritten comments to the available width, including on phones.
+document.addEventListener('load',event=>{
+ const img=event.target;
+ if(!img.matches?.('img[data-comment]')||img.naturalHeight<=img.naturalWidth)return;
+ const frame=img.parentElement;
+ frame.classList.add('comment-frame');
+ frame.style.aspectRatio=img.naturalHeight+'/'+img.naturalWidth;
+ frame.addEventListener('click',e=>{
+   e.preventDefault();
+   frame.classList.toggle('zoomed');
+ });
+},true);
 const forest=`<svg viewBox="0 0 310 204" aria-hidden="true"><circle cx="192" cy="96" r="68" fill="#ffcf74"/><path d="M0 204Q116 92 310 168V204" fill="#9dc6af"/>${[56,109,245,283].map((x,i)=>`<path transform="translate(${x} 187) scale(${[.65,1,1.3,.74][i]})" d="M0 -123L-28 -65H-17L-40 -26H-26L-47 4H47L26 -26H40L17 -65H28Z" fill="#0a362e"/>`).join('')}<path fill="ivory" d="M0 204Q57 157 152 183T310 165V204"/><text x="24" y="46" font-size="29" fill="white">✧　·　　　✴</text></svg>`;
 function qr(text){
  const code=new QRCode(0,1);code.addData(text);code.make();
@@ -45,7 +57,7 @@ function home(){
  <div class="grid"><section class="card"><div class="row"><h2>Questions</h2><div class="end">${btn('add','+ Add question','red')}</div></div>
  ${deck.questions.map((q,i)=>`<div class="row item"><div class="number">${i+1}</div><div class="flex"><small class="badge">${q.comeback?'Comeback ×2 · ':''}${decisions[q.before]?decisions[q.before]+' · ':''}${kinds[q.kind]} · ${q.kind==="slide"?"Untimed":q.seconds+"s"}</small><p>${esc(q.prompt)}</p></div>
  <div class="actions">${btn('up:'+i,'↑','alt',!i)}${btn('down:'+i,'↓','alt',i===deck.questions.length-1)}${btn('edit:'+i,'Edit')}${btn('preview:'+i,'Preview','ghost')}</div></div>`).join('')}</section>
- <aside><section class="card"><h2>Play in advance</h2><p class="muted">Your locked guesses count only for the host comparison.</p>
+ <aside><section class="card"><h2>Play in advance</h2><p class="muted">Your locked guesses count only for the host comparison. Both rounds of Steal or Share count for everyone too.</p>
  ${deck.questions.map((q,i)=>q.preplay?`<div class="row item"><b class="flex">${i+1}. ${kinds[q.kind]}</b>${btn('prior:'+i,q.prior===null?'Answer':'✓ Locked','alt',q.prior!==null)}</div>`:'').join('')}
  </section><section class="card"><h2>Saved sessions</h2>
  ${book.games.map(g=>`<a class="item" style="display:block" href="?room=${g.room}#host=${key}">${g.practice?'Practice':'Live'} · ${g.date}</a>`).join('')||'Your sessions will appear here.'}</section></aside></div>`;
@@ -149,7 +161,7 @@ function rules(){
      '<div id="decisionSettings"></div>';
    const renderDecision=()=>{
      const mode=$('before').value,bet=mode==='bet';
-     $('prize').hidden=bet&&k!=='manual';
+     $('prize').hidden=bet;
      if($('preplay')){
        $('preplay').disabled=bet;
        if(bet)$('preplay').checked=false;
@@ -157,7 +169,7 @@ function rules(){
      $('decisionSettings').innerHTML=mode==='normal'?'':field('decisionTime','Time to '+(bet?'bet':'predict')+' · seconds',q.decisionTime??15,1,3600)+
        (bet?`<p>Gain or lose your stake instead of normal points. Each player has ${deck.betBudget??20} to spend across the round and can bet up to ${Math.min(deck.betBudget??20,deck.betMax??5)} per question. Change this in Seats & timing.</p>`
        :field('bonus','Bonus for exact prediction',q.bonus??3,0)+'<p>Count all five players. Normal answer scoring still applies.</p>')+
-       (k==='manual'?'<p>Only full marks count as correct.</p>':k==='multi'?'<p>Only an exact set of choices counts as correct.</p>':'');
+       (k==='manual'?(bet?'<p>Mark each answer Right or Wrong.</p>':'<p>Only full marks count as correct.</p>'):k==='multi'?'<p>Only an exact set of choices counts as correct.</p>':'');
    };
    $('before').onchange=renderDecision;
    renderDecision();
@@ -199,6 +211,7 @@ async function commit(){
      q[id]=Number($(id).value);
    }
  }
+ if(q.kind==='manual'&&q.before==='bet')q.points=1;
  for(const id of ['live','preplay','overtime'])q[id]=!!$(id)?.checked;
  if(q.kind==='measure'){
    q.correct=decimal($('measurement').value);
@@ -423,9 +436,15 @@ function controller(s){
  ${s.practice?'<div class="card"><h3>Practice controls</h3><p>Claim any seat in a player tab. Fill the rest with simulated answers.</p><a target="_blank" href="?room='+room+'">Open player tab ↗</a></div>':''}</aside></div>`;
 }
 function grade(){
- const m=state.mark;
- modal(`<h2>${esc(m.q.prompt)}</h2>${photo(m.q)}<p>Give each guess 0–${m.q.points} points.</p>
- ${m.texts.map((t,i)=>`<div class="item"><p>${esc(t)}</p>${m.q.points<=8?`<div class="actions" id="grade${i}">${Array.from({length:m.q.points+1},(_,n)=>btn('award:'+i+':'+n,n)).join('')}</div>`:field('grade'+i,'Points','',0,m.q.points)}</div>`).join('')}
+ const m=state.mark, bet=m.q.before==='bet';
+ const instructions=bet?'Right wins the player’s bet. Wrong loses it.':`Give each guess 0–${m.q.points} points.`;
+ function controls(i){
+   if(!bet&&m.q.points>8)return field('grade'+i,'Points','',0,m.q.points);
+   const labels=bet?['Wrong','Right']:Array.from({length:m.q.points+1},(_,n)=>n);
+   return `<div class="actions" id="grade${i}">${labels.map((label,n)=>btn('award:'+i+':'+n,label)).join('')}</div>`;
+ }
+ modal(`<h2>${esc(m.q.prompt)}</h2>${photo(m.q)}<p>${instructions}</p>
+ ${m.texts.map((t,i)=>`<div class="item"><p>${esc(t)}</p>${controls(i)}</div>`).join('')}
  <p></p>${btn('mark','Save scores','')} ${btn('close','Cancel')}`);
 }
 function roster(s){

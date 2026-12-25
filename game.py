@@ -102,7 +102,7 @@ def starter():
             question("leader", "Who is leading the quiz?"),
             question("rank", "Where are you in the standings?"),
             question(
-                "ghost", "Where would the host have placed on the preplayed questions?"
+                "ghost", "Where does the host rank including preplay and Steal or Share?"
             ),
         ],
     )
@@ -419,7 +419,12 @@ def start(s, now):
             s["comebackSeats"] = []
         if ranking:
             scores = s["scores"]
-            comparison = s["comparison"]
+            # Add both rounds from history so resumed sessions count them too.
+            comparison = s["comparison"].copy()
+            for record in s["history"]:
+                if s["deck"]["questions"][record["i"]]["kind"] == "pair":
+                    for seat, points in record["awards"].items():
+                        comparison[GHOST if seat == "5" else seat] += points
             s["snapshot"] = dict(
                 rank={p: rank(scores, v) for p, v in scores.items()},
                 ghost=rank({p: comparison[p] for p in PLAYERS}, comparison[GHOST]),
@@ -564,19 +569,20 @@ def settle(s):
 def mark(s, i, grades):
     check(s["pending"] and s["pending"][0]["i"] == i, "Already marked")
     rows = s["pending"][0]["rows"]
+    q = s["deck"]["questions"][i]
+    maximum = 1 if q.get("before") == "bet" else q["points"]
     check(
         len(rows) == len(grades)
         and all(
-            type(g) == int and 0 <= g <= s["deck"]["questions"][i]["points"]
+            type(g) == int and 0 <= g <= maximum
             for g in grades
         )
     )
     record = next(r for r in s["history"] if r["i"] == i)
     for row, g in zip(rows, grades):
         record["awards"][row["p"]] = g
-    q = s["deck"]["questions"][i]
     if "decisions" in record:
-        correct = {p for p, v in record["awards"].items() if v == q["points"]}
+        correct = {p for p, v in record["awards"].items() if v == maximum}
         score_challenge(q, record, correct)
     for p in record["awards"]:
         s["scores"][p] += score_delta(record, p)

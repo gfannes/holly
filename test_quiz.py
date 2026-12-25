@@ -190,17 +190,20 @@ class Rules(unittest.TestCase):
             s = self.begin("manual", before=mode, points=2)
             s["deck"]["questions"].append(g.question("choice", "Next"))
             for p in g.PLAYERS:
-                g.submit(s, p, 1, 1)
+                g.submit(s, p, int(p) + 1 if mode == "bet" else 1, 1)
             g.start(s, 2)
             for p in g.PLAYERS[:2]:
                 g.submit(s, p, "test", 3)
             g.expire(s, 70000)
             self.assertEqual(g.view(s, "0", 70000)["outcome"], "grading")
             g.start(s, 70001)
-            g.mark(s, 0, [2 if r["p"] == "0" else 1 for r in s["pending"][0]["rows"]])
+            right, wrong = (1, 0) if mode == "bet" else (2, 1)
+            g.mark(s, 0, [
+                right if r["p"] == "0" else wrong for r in s["pending"][0]["rows"]
+            ])
             self.assertEqual(
                 list(s["scores"].values()),
-                [5, 4, 3, 3, 3] if mode == "predict" else [1, -1, -1, -1, -1],
+                [5, 4, 3, 3, 3] if mode == "predict" else [1, -2, -3, -4, -5],
             )
 
     def test_measurement(self):
@@ -346,6 +349,22 @@ class Rules(unittest.TestCase):
             self.assertNotEqual(g.partner(p, 0), g.partner(p, 1))
             g.submit(s, p, 0, 3)
         self.assertEqual(list(s["scores"].values()), [3, 8, 3, 8, 3])
+
+    def test_host_rank_counts_both_pair_rounds_for_everyone(self):
+        s = self.begin("choice", preplay=True, prior=0, correct=0, points=1)
+        s["deck"]["questions"].extend([
+            g.question("pair", "Steal or Share"),
+            g.question("ghost", "Host rank"),
+        ])
+        for p in g.PLAYERS:
+            g.submit(s, p, 1, 1)
+        for t, decisions in [(2, [1, 0, 1, 0, 0, 1]), (4, [0, 0, 1, 0, 0, 0])]:
+            g.start(s, t)
+            for p, decision in zip(g.ALL, decisions):
+                g.submit(s, p, decision, t + 1)
+        g.start(s, 6)
+        # Host has 1 + 5 + 3, behind only player 2 on 10.
+        self.assertEqual(s["snapshot"]["ghost"], 2)
 
     def test_x_rotation(self):
         s = self.begin("x", high=999, points=12)
